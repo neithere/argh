@@ -13,11 +13,11 @@ Dispatching
 """
 
 import argparse
+import errno
 import inspect
 import io
 import sys
 import warnings
-from contextlib import suppress
 from types import GeneratorType
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -305,10 +305,11 @@ def _process_command_output(
             # Flush each line when dynamic output is needed in a pipeline.
             if always_flush:
                 out_io.flush()
-        except BrokenPipeError:
+        except OSError as error:
+            if not _is_broken_pipe_error(error):
+                raise
             # Closing prevents another failed flush at interpreter shutdown.
-            with suppress(BrokenPipeError):
-                out_io.close()
+            _close_broken_output(out_io)
             return None
 
     if output_file is None:
@@ -320,11 +321,26 @@ def _process_command_output(
         # Small results may remain buffered until the command is finished.
         try:
             out_io.flush()
-        except BrokenPipeError:
-            with suppress(BrokenPipeError):
-                out_io.close()
+        except OSError as error:
+            if not _is_broken_pipe_error(error):
+                raise
+            _close_broken_output(out_io)
 
     return None
+
+
+def _is_broken_pipe_error(error: OSError) -> bool:
+    return isinstance(error, BrokenPipeError) or (
+        sys.platform == "win32" and error.errno == errno.EINVAL
+    )
+
+
+def _close_broken_output(output_file: IO) -> None:
+    try:
+        output_file.close()
+    except OSError as error:
+        if not _is_broken_pipe_error(error):
+            raise
 
 
 def _get_function_from_namespace_obj(

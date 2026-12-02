@@ -139,6 +139,84 @@ def test_broken_output_pipe_on_final_flush(close_fails):
 
 
 @pytest.mark.parametrize("operation", ["write", "flush"])
+def test_windows_broken_output_pipe(operation):
+    output = Mock(spec=io.StringIO)
+    getattr(output, operation).side_effect = OSError(errno.EINVAL, "Invalid argument")
+
+    with patch("argh.dispatching.sys.platform", "win32"):
+        argh.dispatching.run_endpoint_function(
+            lambda: "buffered output",
+            argparse.Namespace(),
+            output_file=output,
+            always_flush=True,
+        )
+
+    output.close.assert_called_once_with()
+
+
+def test_windows_broken_output_pipe_close_error_is_suppressed():
+    output = Mock(spec=io.StringIO)
+    output.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+    output.close.side_effect = OSError(errno.EINVAL, "Invalid argument")
+
+    with patch("argh.dispatching.sys.platform", "win32"):
+        argh.dispatching.run_endpoint_function(
+            lambda: "buffered output", argparse.Namespace(), output_file=output
+        )
+
+    output.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("operation", ["write", "flush"])
+def test_einval_output_error_propagates_on_non_windows(operation):
+    output = Mock(spec=io.StringIO)
+    error = OSError(errno.EINVAL, "Invalid argument")
+    getattr(output, operation).side_effect = error
+
+    with patch("argh.dispatching.sys.platform", "linux"):
+        with pytest.raises(OSError) as excinfo:
+            argh.dispatching.run_endpoint_function(
+                lambda: "output",
+                argparse.Namespace(),
+                output_file=output,
+                always_flush=True,
+            )
+
+    assert excinfo.value is error
+    output.close.assert_not_called()
+
+
+def test_einval_final_flush_propagates_on_non_windows():
+    output = Mock(spec=io.StringIO)
+    error = OSError(errno.EINVAL, "Invalid argument")
+    output.flush.side_effect = error
+
+    with patch("argh.dispatching.sys.platform", "linux"):
+        with pytest.raises(OSError) as excinfo:
+            argh.dispatching.run_endpoint_function(
+                lambda: "output", argparse.Namespace(), output_file=output
+            )
+
+    assert excinfo.value is error
+    output.close.assert_not_called()
+
+
+def test_non_pipe_close_error_propagates():
+    output = Mock(spec=io.StringIO)
+    output.flush.side_effect = BrokenPipeError(errno.EPIPE, "Broken pipe")
+    error = OSError(errno.EBADF, "Bad file descriptor")
+    output.close.side_effect = error
+
+    with pytest.raises(OSError) as excinfo:
+        argh.dispatching.run_endpoint_function(
+            lambda: "output", argparse.Namespace(), output_file=output
+        )
+
+    assert excinfo.value is error
+    output.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("operation", ["write", "flush"])
 def test_other_output_errors_propagate(operation):
     output = Mock(spec=io.StringIO)
     error = OSError(errno.ENOSPC, "No space left on device")
