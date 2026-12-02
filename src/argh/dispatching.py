@@ -13,6 +13,7 @@ Dispatching
 """
 
 import argparse
+import errno
 import inspect
 import io
 import sys
@@ -116,6 +117,9 @@ def dispatch(
 
         A file-like object for output. If `None`, the resulting lines are
         collected and returned as a string. Default is ``sys.stdout``.
+        The stream is flushed when the command finishes. If a pipe closes
+        while writing or flushing output, the stream is closed and
+        dispatching returns without consuming further results.
 
     :param errors_file:
 
@@ -288,28 +292,55 @@ def _process_command_output(
 
     # this may raise user exceptions, or SystemExit for wrapped exceptions
     for line in lines:
+        text = str(line)
         # print the line as soon as it is generated to ensure that it is
         # displayed to the user before anything else happens, e.g.
         # raw_input() is called
-        out_io.write(str(line))
-        if not raw_output:
-            # in most cases user wants one message per line
-            out_io.write("\n")
+        try:
+            out_io.write(text)
+            if not raw_output:
+                # in most cases user wants one message per line
+                out_io.write("\n")
 
-        # If it's not a terminal (i.e. redirected to a file or another
-        # process), it's probably buffered.  In most cases it doesn't matter
-        # but if the output is generated with delays between the lines and we
-        # may want to monitor it (e.g. `my_app.py | grep something`), it's a
-        # good idea to force flushing.
-        if always_flush:
-            out_io.flush()
+            # Flush each line when dynamic output is needed in a pipeline.
+            if always_flush:
+                out_io.flush()
+        except OSError as error:
+            if not _is_broken_pipe_error(error):
+                raise
+            # Closing prevents another failed flush at interpreter shutdown.
+            _close_broken_output(out_io)
+            return None
 
     if output_file is None:
         # user wanted a string; return contents of our temporary file-like obj
         out_io.seek(0)
         return out_io.read()
 
+    if not always_flush:
+        # Small results may remain buffered until the command is finished.
+        try:
+            out_io.flush()
+        except OSError as error:
+            if not _is_broken_pipe_error(error):
+                raise
+            _close_broken_output(out_io)
+
     return None
+
+
+def _is_broken_pipe_error(error: OSError) -> bool:
+    return isinstance(error, BrokenPipeError) or (
+        sys.platform == "win32" and error.errno == errno.EINVAL
+    )
+
+
+def _close_broken_output(output_file: IO) -> None:
+    try:
+        output_file.close()
+    except OSError as error:
+        if not _is_broken_pipe_error(error):
+            raise
 
 
 def _get_function_from_namespace_obj(
